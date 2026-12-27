@@ -55,7 +55,8 @@ label.check input{width:auto;margin-left:8px}
       <label>תאריך<input name="date" type="date" required></label>
       <fieldset class="drv">
         <label>שעת יציאה<input name="time" type="time"></label>
-        <select name="route"><option value="">מסלול</option><option>כביש 6</option><option>כביש החוף</option><option>כביש 4</option><option>כביש 40</option><option>אחר</option></select>
+        <select name="route"><option value="">מסלול</option><option>כביש 1</option><option>כביש 6</option><option>כביש החוף</option><option>כביש 4</option><option>כביש 40</option><option>אחר</option></select>
+        <input id="other" placeholder="איזה כביש או מסלול?" maxlength="80" hidden>
       </fieldset>
       <input name="via">
       <fieldset class="drv"><input name="seats" type="number" min="0" max="8" placeholder="מקומות פנויים"></fieldset>
@@ -118,6 +119,15 @@ function viewOnly() { me = pin = kind = ''; board(); render(); }
 function logout() { try { localStorage.removeItem(KEY); } catch (e) {} me = pin = code = kind = "";
   $("s1").reset(); $("s2").reset(); pick(""); show("s1"); }
 
+const route = f.elements.route;
+function syncOther() { $('other').hidden = route.value !== 'אחר'; }
+route.onchange = syncOther;
+function setRoute(v) {
+  const known = [...route.options].some(o => o.value === v);
+  route.value = known ? v : 'אחר';
+  $('other').value = known ? '' : v;
+  syncOther();
+}
 function setType(t) {
   f.elements.type.value = t;
   $('td').className = t === 'd' ? 'on' : '';
@@ -128,9 +138,14 @@ function setType(t) {
 function reset() {
   f.reset();
   f.elements.id.value = ''; f.elements.name.value = me; f.elements.pin.value = pin;
-  setType(kind); $('del').hidden = true; $('box').open = false;
+  setType(kind); syncOther(); $('del').hidden = true; $('box').open = false;
 }
-f.onsubmit = e => { e.preventDefault(); run('save', [code, Object.fromEntries(new FormData(f))], reset); };
+f.onsubmit = e => {
+  e.preventDefault();
+  const d = Object.fromEntries(new FormData(f));
+  if (d.route === 'אחר') d.route = $('other').value.trim() || 'אחר';
+  run('save', [code, d], reset);
+};
 $('del').onclick = () => run('remove', [code, f.elements.id.value, pin], reset);
 document.querySelectorAll('#filters button').forEach(b => b.onclick = () => {
   filter = b.dataset.t;
@@ -167,7 +182,7 @@ function render() {
       e.preventDefault();
       for (const k in r) if (f.elements[k]) f.elements[k].value = r[k];
       f.elements.pin.value = pin;
-      setType(r.type); $('del').hidden = false; $('box').open = true; $('box').scrollIntoView();
+      setType(r.type); setRoute(r.route); $('del').hidden = false; $('box').open = true; $('box').scrollIntoView();
     };
   });
 }
