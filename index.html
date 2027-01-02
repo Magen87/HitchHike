@@ -45,6 +45,7 @@ label.check input{width:auto;margin-left:8px}
 </form>
 
 <div id="s3" hidden>
+  <div id="ask"></div>
   <details id="box">
     <summary>פרסום או עדכון נסיעה</summary>
     <form id="f">
@@ -59,7 +60,7 @@ label.check input{width:auto;margin-left:8px}
         <input id="other" placeholder="איזה כביש או מסלול?" maxlength="80" hidden>
       </fieldset>
       <input name="via">
-      <fieldset class="drv"><input name="seats" type="number" min="0" max="8" placeholder="מקומות פנויים"></fieldset>
+      <fieldset class="drv"><input name="seats" type="number" min="0" max="8" placeholder="כמה מקומות לטרמפיסטים"></fieldset>
       <button>שמירת הנסיעה</button>
       <button type="button" class="alt" id="del" hidden>מחיקת הנסיעה</button>
     </form>
@@ -70,7 +71,6 @@ label.check input{width:auto;margin-left:8px}
     <button type="button" data-t="d">רכבים</button>
     <button type="button" data-t="p">טרמפיסטים</button>
   </div>
-  <label class="check"><input type="checkbox" id="free" onchange="render()">רק רכבים עם מקום פנוי</label>
   <input id="q" placeholder="חיפוש לפי יישוב או צומת" oninput="render()">
   <label>תאריך נסיעה<input id="day" type="date" onchange="render()"></label>
   <div id="list"></div>
@@ -79,7 +79,7 @@ label.check input{width:auto;margin-left:8px}
 </div>
 
 <script>
-let rides = [], code = '', kind = '', me = '', pin = '', filter = '';
+let rides = [], code = '', kind = '', me = '', pin = '', filter = '', admin = false;
 const $ = id => document.getElementById(id), f = $('f'), KEY = 'tremp';
 function remember() { try { localStorage.setItem(KEY, JSON.stringify({ code, me, pin, kind })); } catch (e) {} }
 function show(id) { ['s1', 's2', 's3'].forEach(s => $(s).hidden = s !== id); $('msg').textContent = ''; }
@@ -89,10 +89,10 @@ const API_URL = 'https://script.google.com/macros/s/AKfycbwRV8MjFzgnXR5Qo5l8YU43
 async function run(fn, args, done) {
   $('msg').textContent = 'רגע…';
   try {
-    const res = await fetch(API_URL, { method: 'POST', credentials: 'omit', body: JSON.stringify({ fn, args }) });
+    const res = await fetch(API_URL, { method: 'POST', credentials: 'omit', body: JSON.stringify({ fn, args, pin }) });
     const out = await res.json();
     if (out.error) return $('msg').textContent = out.error;
-    rides = out.ok; $('msg').textContent = '';
+    rides = out.ok; admin = out.admin; $('msg').textContent = '';
     if (done) done();
     render();
   } catch (e) { $('msg').textContent = 'אין חיבור לשרת. נסו שוב.'; }
@@ -113,9 +113,9 @@ $('s2').onsubmit = e => {
   e.preventDefault();
   me = $('sname').value.trim(); pin = $('spin').value.trim();
   if (!me || !kind || !/^\d{4,}$/.test(pin)) return $('msg').textContent = 'צריך שם, קוד אישי של 4 ספרות לפחות ואופן נסיעה';
-  board(); $('box').open = true; render();
+  run('list', [code], () => { board(); $('box').open = true; });
 };
-function viewOnly() { me = pin = kind = ''; board(); render(); }
+function viewOnly() { me = pin = kind = ''; admin = false; board(); render(); }
 function logout() { try { localStorage.removeItem(KEY); } catch (e) {} me = pin = code = kind = "";
   $("s1").reset(); $("s2").reset(); pick(""); show("s1"); }
 
@@ -144,6 +144,13 @@ f.onsubmit = e => {
   e.preventDefault();
   const d = Object.fromEntries(new FormData(f));
   if (d.route === 'אחר') d.route = $('other').value.trim() || 'אחר';
+  const dig = v => v.replace(/\D/g, '');
+  const old = rides.find(r => r.id !== d.id && r.date === d.date && dig(r.phone) === dig(d.phone));
+  if (old) {
+    if (!confirm('כבר יש לך נסיעה בתאריך הזה, מ' + old.from + '.\nאישור: להשאיר את החדשה במקום הקודמת\nביטול: להשאיר את הקודמת')) return reset();
+    if (d.id) return $('msg').textContent = 'מחקו קודם את אחת הנסיעות';
+    d.id = old.id;
+  }
   run('save', [code, d], reset);
 };
 $('del').onclick = () => run('remove', [code, f.elements.id.value, pin], reset);
@@ -158,32 +165,69 @@ function add(parent, tag, text) {
   el.textContent = text;
   return parent.appendChild(el);
 }
+function button(parent, text, fn) {
+  const el = add(parent, 'button', text);
+  el.type = 'button'; el.className = 'alt'; el.onclick = fn;
+  return el;
+}
+function edit(r) {
+  for (const k in r) if (f.elements[k]) f.elements[k].value = r[k];
+  f.elements.pin.value = pin;
+  setType(r.type); setRoute(r.route); $('del').hidden = false; $('box').open = true; $('box').scrollIntoView();
+}
+const rider = (r, name, phone, isAdd) => run('rider', [code, r.id, name, phone, pin, isAdd]);
+
+// תזכורת לנסיעות של היום ומחר
+function remind() {
+  const ask = $('ask'), limit = new Date(Date.now() + 864e5).toLocaleDateString('en-CA');
+  ask.textContent = '';
+  rides.filter(r => me && r.name === me && r.date <= limit).forEach(r => {
+    const k = 'ok-' + r.id + r.date;
+    try { if (localStorage.getItem(k)) return; } catch (e) {}
+    const box = add(ask, 'div', ''), driver = r.type === 'd';
+    box.className = 'ride p';
+    add(box, 'b', driver ? 'הנסיעה שלך מ' + r.from + ' עדיין מתקיימת?' : 'הסתדרת עם טרמפ מ' + r.from + '?');
+    button(box, driver ? 'כן, מתקיימת' : 'עדיין מחפש', () => { try { localStorage.setItem(k, '1'); } catch (e) {} box.remove(); });
+    if (driver) button(box, 'עדכון פרטים', () => edit(r));
+    button(box, driver ? 'בוטלה, להסיר' : 'הסתדרתי, להסיר', () => {
+      if (r.riders.length && !confirm('יש משובצים לרכב. עדכנו אותם לפני ההסרה. להסיר?')) return;
+      run('remove', [code, r.id, pin]);
+    });
+  });
+}
 function render() {
-  const q = $('q').value.trim(), day = $('day').value, free = $('free').checked, list = $('list');
+  remind();
+  const q = $('q').value.trim(), day = $('day').value, list = $('list');
   list.textContent = '';
-  const shown = rides.filter(r => (!filter || r.type === filter) && (!free || (r.type === 'd' && +r.seats > 0))
-    && (!day || r.date === day) && (r.from + ' ' + r.via).includes(q));
+  const shown = rides.filter(r => {
+    const mine = me && (r.name === me || r.riders.some(x => x.n === me));
+    const full = r.type === 'd' && r.riders.length >= +r.seats;
+    return (admin || mine || !full) && (!filter || r.type === filter) && (!day || r.date === day) && (r.from + ' ' + r.via).includes(q);
+  });
   if (!shown.length) add(list, 'p', 'אין כרגע נסיעות שמתאימות לסינון.');
   shown.forEach(r => {
-    const c = add(list, 'div', ''), driver = r.type === 'd';
+    const c = add(list, 'div', ''), driver = r.type === 'd', own = me && r.name === me;
+    const free = Math.max(0, r.seats - r.riders.length);
     c.className = 'ride ' + r.type;
     add(c, 'b', (driver ? 'רכב מ' : 'מחפש טרמפ מ') + r.from + ' | ' + r.name);
     add(c, 'div', r.date.split('-').reverse().join('/') + ' ' + r.time);
-    if (driver) add(c, 'div', [r.route, r.via && 'דרך ' + r.via, 'מקומות פנויים: ' + (r.seats || 0)].filter(Boolean).join(', '));
+    if (driver) add(c, 'div', [r.route, r.via && 'דרך ' + r.via, free ? 'מקומות פנויים: ' + free : 'הרכב מלא'].filter(Boolean).join(', '));
     else if (r.via) add(c, 'div', 'אפשר לאסוף גם מ: ' + r.via);
     const num = r.phone.replace(/\D/g, '');
     add(c, 'a', 'חיוג').href = 'tel:' + num;
     const wa = add(c, 'a', 'וואטסאפ');
     wa.href = 'https://wa.me/972' + num.replace(/^(972|0)/, ''); wa.target = '_blank';
-    if (!me || r.name !== me) return;
-    const ed = add(c, 'a', 'עריכה');
-    ed.href = '#';
-    ed.onclick = e => {
-      e.preventDefault();
-      for (const k in r) if (f.elements[k]) f.elements[k].value = r[k];
-      f.elements.pin.value = pin;
-      setType(r.type); setRoute(r.route); $('del').hidden = false; $('box').open = true; $('box').scrollIntoView();
-    };
+    r.riders.forEach(x => {
+      const row = add(c, 'div', 'משובץ: ' + x.n + ((own || admin) && x.t ? ' ' + x.t : ''));
+      if (own || admin || x.n === me) button(row, 'הסרה', () => { if (confirm('להסיר את ' + x.n + '?')) rider(r, x.n, '', false); });
+    });
+    if (own || admin) {
+      if (driver && free) button(c, 'שיבוץ טרמפיסט', () => { const n = prompt('שם הטרמפיסט'); if (n) rider(r, n, '', true); });
+      button(c, 'עריכה', () => edit(r));
+      if (admin && !own) button(c, 'מחיקת הנסיעה', () => { if (confirm('למחוק את הנסיעה של ' + r.name + '?')) run('remove', [code, r.id, pin]); });
+    } else if (driver && free && me && !r.riders.some(x => x.n === me)) {
+      button(c, 'שריין לי מקום', () => { const t = prompt('מספר טלפון, כדי שהנהג יוכל לתאם איתך'); if (t) rider(r, me, t, true); });
+    }
   });
 }
 
